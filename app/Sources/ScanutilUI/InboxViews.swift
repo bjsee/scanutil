@@ -1,6 +1,7 @@
 import AppKit
 import ArchiveKit
 import ImagingKit
+import ScannerKit
 import SwiftUI
 
 /// Namen für Tasten, die ein Fußtaster typischerweise sendet.
@@ -215,6 +216,22 @@ struct SettingsPage: View {
                         }
                     }
                     Text("So lange muss das Bild still stehen, bevor die Serie von selbst aufnimmt. Länger gibt dem Buch Zeit, zur Ruhe zu kommen (sonst wird der Text verschmiert); kürzer geht schneller.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Section("Scanner") {
+                    HStack {
+                        Button("Scanner zurücksetzen") { Task { await model.resetScanner() } }
+                            .disabled(model.isResettingScanner)
+                            .accessibilityIdentifier("settings-scanner-reset")
+                        Button("Protokoll im Finder zeigen") { NSWorkspace.shared.activateFileViewerSelecting([ScannerLog.url]) }
+                            .accessibilityIdentifier("settings-scanner-log")
+                    }
+                    Text("Das Zurücksetzen meldet den Scanner am USB neu an, wie Abziehen und Einstecken des Kabels. Es hilft, wenn er Bildsalat liefert "
+                         + "oder nach einem Druck auf die Gerätetaste nichts mehr tut. Das Protokoll hält fest, was am Scanner geschah.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Toggle("Zerstörte Bilder erkennen und nicht speichern", isOn: $model.frameCheckEnabled)
+                        .accessibilityIdentifier("settings-framecheck-toggle")
+                    Text("Aus nur, wenn die Erkennung bei einer Vorlage fälschlich warnt (etwa bei farbigen Druckrastern).")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Section("Auslöser") {

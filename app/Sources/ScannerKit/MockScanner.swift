@@ -41,6 +41,7 @@ public final class MockScanner: ScannerPort, @unchecked Sendable {
     private let scheduledUnplug: (after: TimeInterval, returnsAfter: TimeInterval)?
     private var unplugScheduled = false
     private var flapDelay: TimeInterval?
+    private var garbled = false
     private var liveSessions: [MockSession] = []
     private let created = ProcessInfo.processInfo.systemUptime
     private var attempts = 0
@@ -99,6 +100,10 @@ public final class MockScanner: ScannerPort, @unchecked Sendable {
     /// Wie ein Scanner nach einem Druck auf die Gerätetaste: Jede neue Sitzung liefert kurz Bilder und meldet dann den Verlust,
     /// obwohl das Gerät da bleibt. `nil` beendet das (Kabel neu gesteckt).
     public func setFlapping(after delay: TimeInterval?) { lock.withLock { flapDelay = delay } }
+
+    /// Der Scanner liefert Bildsalat: Die Vorschau meldet es, eine Aufnahme scheitert mit `.garbledImage`. Bis er zurückgesetzt wird.
+    public func setGarbled(_ on: Bool) { lock.withLock { garbled = on } }
+    fileprivate var isGarbledNow: Bool { lock.withLock { garbled } }
 
     /// Schaltet das Gerät ein oder aus, für Tests, die den Zeitpunkt genau bestimmen müssen.
     public func setSwitchedOn(_ on: Bool) { lock.withLock { switchedOn = on } }
@@ -215,7 +220,9 @@ private final class MockSession: ScanSession, @unchecked Sendable {
         previewTask = Task {
             var shade: CGFloat = 0
             while !Task.isCancelled {
-                if owner.previewsEnabled, !lost.isSet, let image = Self.previewImage(shade: shade) { continuation.yield(PreviewFrame(image: image)) }
+                if owner.previewsEnabled, !lost.isSet, let image = Self.previewImage(shade: shade) {
+                    continuation.yield(PreviewFrame(image: image, isGarbled: owner.isGarbledNow))
+                }
                 // Eine stehende Vorschau ändert sich nie: wie ein ruhig liegendes Buch, die Auto-Auslösung sieht nur Ruhe.
                 if !owner.stillPreview { shade = (shade + 0.1).truncatingRemainder(dividingBy: 1) }
                 try? await Task.sleep(for: .milliseconds(30))
@@ -233,6 +240,7 @@ private final class MockSession: ScanSession, @unchecked Sendable {
 
     func capture() async throws -> Capture {
         if let error = owner.captureError { throw error }
+        if owner.isGarbledNow { throw ScannerError.garbledImage }
         guard !lock.withLock({ isClosed }), !lost.isSet else { throw ScannerError.deviceNotFound }
         // Eine Aufnahme, die dauert: der Verlust kann mitten hinein fallen und beendet das Warten sofort.
         if owner.captureDelay > .zero {

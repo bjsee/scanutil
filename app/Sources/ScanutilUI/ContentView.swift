@@ -113,12 +113,40 @@ struct CaptureView: View {
                         .accessibilityElement(children: .combine)
                         .accessibilityIdentifier("search-status")
                     }
-                    Button("Jetzt suchen") { Task { await model.connect() } }
-                        .accessibilityIdentifier("reconnect-button")
+                    HStack(spacing: 10) {
+                        Button("Jetzt suchen") { Task { await model.connect() } }
+                            .accessibilityIdentifier("reconnect-button")
+                        Button("Scanner zurücksetzen") { Task { await model.resetScanner() } }
+                            .disabled(model.isResettingScanner)
+                            .help("Meldet den Scanner am USB neu an, wie Abziehen und Einstecken des Kabels")
+                            .accessibilityIdentifier("scanner-reset-button")
+                    }
                 }
                 .padding()
             } else {
                 ProgressView().controlSize(.large)
+            }
+            if model.previewGarbled {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Der Scanner liefert zerstörte Bilder").font(.callout.bold())
+                        Text("Grüne und violette Streifen: Aufnahmen werden nicht gespeichert, bis das behoben ist. Setze den Scanner zurück; "
+                             + "hilft das nicht, ziehe das USB-Kabel ab und stecke es wieder ein.")
+                            .font(.caption).fixedSize(horizontal: false, vertical: true)
+                        Button("Scanner zurücksetzen") { Task { await model.resetScanner() } }
+                            .disabled(model.isResettingScanner)
+                            .help("Meldet den Scanner am USB neu an, wie Abziehen und Einstecken des Kabels")
+                            .accessibilityIdentifier("scanner-reset-button")
+                    }
+                }
+                .padding(12)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                .padding(12)
+                .frame(maxWidth: 520)
+                .frame(maxHeight: .infinity, alignment: .top)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("scanner-garbled-banner")
             }
             if model.status == .capturing {
                 VStack(spacing: 8) {

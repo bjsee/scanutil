@@ -26,6 +26,38 @@ struct VerbindungOberflaechenTests {
         #expect(s.app.wait { s.originals.count == 1 }, "Nach der späten Verbindung ließ sich nicht scannen")
     }
 
+    /// Testmodus `document-garbled`: Der Scanner liefert Bildsalat, bis „Scanner zurücksetzen“ gedrückt wird.
+    @Test func garbledImagesAreReportedNotStoredAndTheResetHealsThem() throws {
+        let s = try UISession.launch(mode: "document-garbled"); defer { s.close() }
+        #expect(s.app.wait { s.app.string("status-text")?.hasPrefix("Bereit") == true }, "App wurde nicht bereit")
+        #expect(s.app.wait(timeout: 15) { s.app.element("scanner-garbled-banner") != nil }, "Kein Hinweis auf zerstörte Bilder")
+        #expect(s.app.element("scanner-reset-button") != nil, "Kein Knopf zum Zurücksetzen")
+
+        // Aufnehmen wird nicht gespeichert, der Scanner bleibt bedienbar.
+        #expect(s.app.wait { s.app.isEnabled("scan-button") == true })
+        #expect(s.app.press("scan-button"))
+        #expect(s.app.wait { s.app.isEnabled("scan-button") == true }, "Der Scanner bleibt nach dem Fehler nicht bedienbar")
+        Thread.sleep(forTimeInterval: 1)
+        #expect(s.originals.isEmpty, "Ein zerstörtes Bild gehört nicht ins Archiv: \(s.originals.count)")
+
+        // Zurücksetzen: Die App verbindet sich neu, der Hinweis verschwindet, die Aufnahme geht.
+        #expect(s.app.press("scanner-reset-button"))
+        #expect(s.app.wait(timeout: 30) { s.app.element("scanner-garbled-banner") == nil && s.app.string("status-text")?.hasPrefix("Bereit") == true },
+                "Nach dem Zurücksetzen: Status „\(s.app.string("status-text") ?? "-")“")
+        #expect(s.app.wait { s.app.isEnabled("scan-button") == true })
+        #expect(s.app.press("scan-button"))
+        #expect(s.app.wait(timeout: 15) { s.originals.count == 1 }, "Nach dem Zurücksetzen ließ sich nicht scannen")
+    }
+
+    @Test func theSettingsOfferTheResetTheLogAndTheFrameCheck() throws {
+        let s = try UISession.launch(mode: "document"); defer { s.close() }
+        #expect(s.app.wait { s.app.string("status-text")?.hasPrefix("Bereit") == true })
+        #expect(s.app.press("nav-settings"))
+        #expect(s.app.wait { s.app.element("settings-scanner-reset") != nil && s.app.element("settings-scanner-log") != nil }, "Knöpfe fehlen")
+        #expect(s.app.element("settings-framecheck-toggle") != nil, "Schalter für die Erkennung fehlt")
+        #expect(s.app.number("settings-framecheck-toggle") == 1, "Die Erkennung ist von Haus aus an")
+    }
+
     @Test func theLogShowsTheErrorOnceAndThenTheConnection() throws {
         let s = try UISession.launch(mode: "document-late"); defer { s.close() }
         #expect(s.app.wait(timeout: 30) { s.app.string("status-text") == "Bereit: Mock-Scanner" })
