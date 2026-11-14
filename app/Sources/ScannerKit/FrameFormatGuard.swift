@@ -38,6 +38,8 @@ public struct FrameFormatGuard: Sendable {
     private var rejectedInARow = 0
     /// Wie viele Bilder insgesamt verworfen wurden.
     public private(set) var rejected = 0
+    /// Die übliche Form, sobald die ersten Bilder abgestimmt haben.
+    public var usualFormat: FrameFormat? { usual }
 
     public init() {}
 

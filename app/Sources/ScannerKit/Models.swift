@@ -72,8 +72,11 @@ public struct Capture: Sendable {
 /// Ein Bild der Live-Vorschau.
 public struct PreviewFrame: @unchecked Sendable {
     public let image: CGImage
+    /// Die Vorschau zeigt seit einigen Bildern Bildsalat: Der Scanner liefert zerstörte Daten und braucht einen Neustart.
+    public let isGarbled: Bool
 
-    public init(image: CGImage) {
+    public init(image: CGImage, isGarbled: Bool = false) {
         self.image = image
+        self.isGarbled = isGarbled
     }
 }

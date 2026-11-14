@@ -113,7 +113,7 @@ public final class AppModel {
     }
     // MARK: Einstellungen der Schnellablage
 
-    static let inboxDirectoryKey = "inboxDirectory", triggerKeyKey = "triggerKeyCode", aiNamingKey = "aiNamingEnabled"
+    static let inboxDirectoryKey = "inboxDirectory", triggerKeyKey = "triggerKeyCode", aiNamingKey = "aiNamingEnabled", frameCheckKey = "frameCheckEnabled"
     static let inboxTargetsKey = "inboxTargets"
     /// Die Zielordner der Schnellablage, in der Reihenfolge des Nutzers, und welcher gewählt ist. Ohne Ziel lässt sich nichts ablegen.
     public private(set) var inboxTargets = InboxTargets() {
@@ -164,6 +164,14 @@ public final class AppModel {
     public var aiNamingEnabled: Bool {
         didSet { defaults?.set(aiNamingEnabled, forKey: Self.aiNamingKey) }
     }
+    /// Ob zerstörte Bilder des Scanners (Bildsalat) erkannt, in der Vorschau gemeldet und bei der Aufnahme nicht gespeichert werden.
+    /// Abschaltbar, falls die Erkennung bei einer Vorlage fälschlich anschlägt.
+    public var frameCheckEnabled: Bool {
+        didSet {
+            defaults?.set(frameCheckEnabled, forKey: Self.frameCheckKey)
+            FrameHealth.isEnabled = frameCheckEnabled
+        }
+    }
     /// Die PDFs, die die Schnellablage zuletzt abgelegt hat, für „Im Finder zeigen“.
     public internal(set) var filedURLs: [URL] = []
     /// Ob gerade Dateien in die Schnellablage übernommen werden.
@@ -213,6 +221,11 @@ public final class AppModel {
     private var searchAllowed = true
     /// Der Scanner liefert nach einem Druck auf seine eigene Taste oder den Fußtaster am Gerät keine Bilder mehr (siehe `scannerStuck`).
     public private(set) var scannerStuck = false
+    /// Die Vorschau zeigt seit einigen Bildern Bildsalat (zerstörte Daten): Der Scanner braucht einen Neustart (`resetScanner`).
+    public private(set) var previewGarbled = false
+    /// Der Scanner wird gerade zurückgesetzt (am USB neu angemeldet).
+    public private(set) var isResettingScanner = false
+    @ObservationIgnored private let scannerReset: @Sendable () -> ScannerResetOutcome
     private var lastLossAt: Date?
     private var healthyTask: Task<Void, Never>?
     /// Seit dem letzten Verlust ist ein Verbindungsversuch gescheitert: Das Gerät war weg (abgezogen), es hängt nicht nur.
@@ -241,8 +254,10 @@ public final class AppModel {
         stuckThresholds: (shortSession: TimeInterval, window: TimeInterval) = (30, 90),
         sound: any CaptureSound = SilentSound(),
         defaults: UserDefaults? = nil,
-        scanDisposal: ScanDisposal = .permanent
+        scanDisposal: ScanDisposal = .permanent,
+        scannerReset: @escaping @Sendable () -> ScannerResetOutcome = { ScannerReset.reenumerate() }
     ) {
+        self.scannerReset = scannerReset
         self.scanDisposal = scanDisposal
         self.retryInterval = retryInterval
         self.stuckThresholds = stuckThresholds
@@ -259,6 +274,10 @@ public final class AppModel {
         self.describer = describer
         triggerKeyCode = UInt16(defaults?.integer(forKey: Self.triggerKeyKey) ?? 0).nonZero ?? 49
         aiNamingEnabled = defaults?.object(forKey: Self.aiNamingKey) as? Bool ?? true
+        // Ohne gespeicherte Einstellung gilt die Voreinstellung der Erkennung (an, außer `SCANUTIL_NO_FRAME_CHECK`).
+        let storedFrameCheck = defaults?.object(forKey: Self.frameCheckKey) as? Bool
+        frameCheckEnabled = storedFrameCheck ?? FrameHealth.isEnabled
+        if let storedFrameCheck { FrameHealth.isEnabled = storedFrameCheck }
         let savedCalm = defaults?.object(forKey: Self.calmKey) as? Double
         autoTriggerCalm = min(max(savedCalm ?? Self.defaultCalm, Self.calmRange.lowerBound), Self.calmRange.upperBound)
         trigger.configuration.calmDuration = autoTriggerCalm
@@ -393,6 +412,41 @@ public final class AppModel {
         }
     }
 
+    static let garbledText = "Der Scanner liefert zerstörte Bilder (grüne und violette Streifen). Bitte den Scanner zurücksetzen; hilft das nicht, das USB-Kabel abziehen und wieder einstecken."
+
+    /// Meldet den Scanner am USB neu an (wie Abziehen und Einstecken des Kabels): Die Sitzung wird geschlossen, das Gerät neu enumeriert,
+    /// danach verbindet sich die App von selbst, sobald es wieder da ist. Für einen Scanner, der Bildsalat liefert oder nach einem
+    /// Druck auf die Gerätetaste hängt. Eine laufende Serie und alle Scans bleiben.
+    public func resetScanner() async {
+        guard !isResettingScanner else { return }
+        isResettingScanner = true
+        defer { isResettingScanner = false }
+        post(.info, "Scanner wird zurückgesetzt …", asMessage: false)
+        // Sitzung und Suche beenden, damit nichts am Gerät hängt, wenn es sich neu anmeldet.
+        searchTask?.cancel()
+        searchTask = nil
+        sessionGeneration += 1
+        lossTask?.cancel(); lossTask = nil
+        previewTask?.cancel(); previewTask = nil
+        healthyTask?.cancel()
+        let closing = session
+        session = nil
+        await closing?.close()
+        previewImage = nil
+        previewGarbled = false
+        let reset = scannerReset
+        let outcome = await Task.detached { reset() }.value
+        ScannerLog.write("Scanner zurückgesetzt: \(outcome)")
+        post(outcome == .requested ? .info : .error, outcome.message, asMessage: outcome != .requested)
+        scannerStuck = false
+        lastLossAt = nil
+        failedAttemptSinceLoss = true
+        status = .failed(outcome == .requested ? "Der Scanner wird zurückgesetzt und meldet sich gleich wieder." : outcome.message)
+        // Nach der Neu-Anmeldung braucht das Gerät einen Moment: Die Suche verbindet, sobald es wieder da ist.
+        searchAllowed = true
+        startSearching()
+    }
+
     static let connectionLostText = "Die Verbindung zum Scanner ging verloren. Ist er noch angeschlossen und eingeschaltet?"
 
     static let scannerStuckText = "Der Scanner liefert keine Bilder mehr. Das passiert, wenn am Gerät die Taste oder der Fußtaster gedrückt wurde. "
@@ -434,6 +488,7 @@ public final class AppModel {
         previewTask = nil
         lossTask = nil
         previewImage = nil          // ein eingefrorenes Bild wäre schlimmer als keines
+        previewGarbled = false
         healthyTask?.cancel()
         await lost.close()
         let now = Date()
@@ -493,6 +548,12 @@ public final class AppModel {
             for await frame in session.previewFrames {
                 if Task.isCancelled { break }
                 self.previewImage = frame.image
+                if self.previewGarbled != frame.isGarbled {
+                    self.previewGarbled = frame.isGarbled
+                    if frame.isGarbled { self.post(.error, Self.garbledText, asMessage: false) }
+                }
+                // Bildsalat löst keine Auto-Aufnahme aus: Er sähe wie lauter Bewegung aus.
+                guard !frame.isGarbled else { continue }
                 guard self.isSeriesActive, self.status == .ready else { continue }
                 let image = frame.image
                 let signature = await Task.detached { FrameSignature(image: image) }.value
@@ -532,6 +593,7 @@ public final class AppModel {
                 await handleConnectionLoss()
                 if self.session == nil { return }
             }
+            if (error as? ScannerError) == .garbledImage { previewGarbled = true }
             post(.error, error.localizedDescription)
             if self.session != nil { status = .ready }
         }

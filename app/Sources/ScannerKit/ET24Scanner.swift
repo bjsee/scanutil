@@ -143,6 +143,12 @@ private final class LiveSession: NSObject, ScanSession, AVCaptureVideoDataOutput
     private var observers: [NSObjectProtocol] = []
     private var watchdog: DispatchSourceTimer?
     private var formatGuard = FrameFormatGuard()
+    /// Für das Protokoll: ob die übliche Form schon vermerkt ist, wie viele Bilder verworfen wurden.
+    private var loggedUsualFormat = false
+    private var rejectedLogged = 0
+    /// Prüfung auf Bildsalat: wie viele geprüfte Vorschaubilder in Folge schlecht waren, und ob die Vorschau gerade warnt.
+    private var garbledRun = 0
+    private var garbledWarning = false
 
     init(device: DeviceInfo, format: ScanFormat, settings: CaptureSettings, onClosed: @escaping @Sendable () -> Void) {
         self.device = device
@@ -180,6 +186,7 @@ private final class LiveSession: NSObject, ScanSession, AVCaptureVideoDataOutput
         }) else { throw ScannerError.formatUnavailable(format) }
 
         lock.withLock { self.avDevice = avDevice }
+        ScannerLog.write("Sitzung beginnt: \(device.name) (\(device.identifier)), Format \(format.width)×\(format.height)")
         let input = try AVCaptureDeviceInput(device: avDevice)
         let output = AVCaptureVideoDataOutput()
         output.alwaysDiscardsLateVideoFrames = true
@@ -218,12 +225,20 @@ private final class LiveSession: NSObject, ScanSession, AVCaptureVideoDataOutput
         // ankommen. Die gelten nicht, auch nicht für die Vorschau.
         let shape = FrameFormat(pixelFormat: CVPixelBufferGetPixelFormatType(buffer), bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
                                 planes: CVPixelBufferGetPlaneCount(buffer), dataSize: CVPixelBufferGetDataSize(buffer))
-        let (accepted, rejectedSoFar) = lock.withLock { () -> (Bool, Int) in
+        let (accepted, rejectedSoFar, usualNow, rejectedTotal) = lock.withLock { () -> (Bool, Int, FrameFormat?, Int) in
             let before = formatGuard.rejected
             let ok = formatGuard.accept(shape)
-            return (ok, formatGuard.rejected - before)
+            var usualNow: FrameFormat?
+            if !loggedUsualFormat, let usual = formatGuard.usualFormat { loggedUsualFormat = true; usualNow = usual }
+            return (ok, formatGuard.rejected - before, usualNow, formatGuard.rejected)
         }
-        if rejectedSoFar > 0 { Trace.log("session: Bild verworfen (\(shape))") }
+        if let usualNow { ScannerLog.write("Übliche Form der Bilder: \(usualNow)") }
+        if rejectedSoFar > 0 {
+            Trace.log("session: Bild verworfen (\(shape))")
+            // Nicht jedes Bild: das erste Dutzend und dann jedes fünfzigste, sonst füllt ein langer Salat die Datei.
+            let log = lock.withLock { () -> Bool in rejectedLogged += 1; return rejectedLogged <= 12 || rejectedLogged % 50 == 0 }
+            if log { ScannerLog.write("Bild verworfen (abweichende Form, insgesamt \(rejectedTotal)): \(shape)") }
+        }
         guard accepted else { return }
 
         let (ready, pending, closed) = lock.withLock { () -> (CheckedContinuation<Void, Error>?, [CheckedContinuation<UncheckedBuffer, Error>], Bool) in
@@ -248,7 +263,21 @@ private final class LiveSession: NSObject, ScanSession, AVCaptureVideoDataOutput
         let scale = Self.previewWidth / image.extent.width
         let small = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
         if let cg = ciContext.createCGImage(small, from: small.extent) {
-            previewContinuation.yield(PreviewFrame(image: cg))
+            var garbled = lock.withLock { garbledWarning }
+            // Auf Bildsalat prüfen: nicht jedes Bild, der mittlere Ausschnitt genügt. Erst mehrere schlechte in Folge warnen, ein
+            // Bild kann auch beim Umblättern oder bei einer Handbewegung ungewöhnlich sein.
+            if FrameHealth.isEnabled, frameCount % 3 == 0, let jitter = FrameHealth.chromaJitter(of: cg) {
+                let bad = FrameHealth.isGarbled(jitter: jitter)
+                let change = lock.withLock { () -> String? in
+                    garbledRun = bad ? garbledRun + 1 : 0
+                    if garbledRun >= FrameHealth.warnAfter, !garbledWarning { garbledWarning = true; return "Bildsalat in der Vorschau (Farbsprung \(Int(jitter)))" }
+                    if garbledRun == 0, garbledWarning { garbledWarning = false; return "Vorschau wieder in Ordnung" }
+                    return nil
+                }
+                if let change { ScannerLog.write(change) }
+                garbled = lock.withLock { garbledWarning }
+            }
+            previewContinuation.yield(PreviewFrame(image: cg, isGarbled: garbled))
         }
     }
 
@@ -261,10 +290,13 @@ private final class LiveSession: NSObject, ScanSession, AVCaptureVideoDataOutput
         let center = NotificationCenter.default
         let disconnected = center.addObserver(forName: AVCaptureDevice.wasDisconnectedNotification, object: device, queue: nil) { [weak self] _ in
             Trace.log("session: Gerät getrennt")
+            ScannerLog.write("Gerät getrennt (macOS meldet das Abziehen)")
             self?.markLost()
         }
-        let failed = center.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: avSession, queue: nil) { [weak self] _ in
+        let failed = center.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: avSession, queue: nil) { [weak self] note in
             Trace.log("session: Laufzeitfehler")
+            let error = (note.userInfo?[AVCaptureSessionErrorKey] as? NSError).map { "\($0.domain) \($0.code): \($0.localizedDescription)" } ?? "unbekannt"
+            ScannerLog.write("Laufzeitfehler der Sitzung: \(error)")
             self?.markLost()
         }
         let timer = DispatchSource.makeTimerSource(queue: queue)
@@ -274,6 +306,7 @@ private final class LiveSession: NSObject, ScanSession, AVCaptureVideoDataOutput
             let silent = Date().timeIntervalSince(lock.withLock { lastFrame })
             if silent > Self.stallLimit {
                 Trace.log("session: seit \(Int(silent)) s kein Bild")
+                ScannerLog.write("Seit \(Int(silent)) s kein Bild: Der Strom steht (Wache)")
                 // Für die Untersuchung der Gerätetasten: Die Wache nur melden, nicht verbinden (SCANUTIL_NO_WATCHDOG).
                 if ProcessInfo.processInfo.environment["SCANUTIL_NO_WATCHDOG"] == nil { markLost(stalled: true) }
             }
@@ -342,6 +375,13 @@ private final class LiveSession: NSObject, ScanSession, AVCaptureVideoDataOutput
             guard let cg = ciContext.createCGImage(image, from: image.extent, format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!) else {
                 throw ScannerError.encodingFailed
             }
+            // Zerstörte Bilder (Bildsalat) gehören nicht ins Archiv: nicht speichern, eine Probe neben das Protokoll legen.
+            if FrameHealth.isEnabled, let jitter = FrameHealth.chromaJitter(of: cg), FrameHealth.isGarbled(jitter: jitter) {
+                ScannerLog.write("Aufnahme verworfen: Bildsalat (Farbsprung \(Int(jitter)), Schwelle \(Int(FrameHealth.garbledThreshold)))")
+                let w = min(512, cg.width), h = min(384, cg.height)
+                if let crop = cg.cropping(to: CGRect(x: (cg.width - w) / 2, y: (cg.height - h) / 2, width: w, height: h)) { ScannerLog.saveSample(crop) }
+                throw ScannerError.garbledImage
+            }
             return (try PNGEncoding.data(from: cg), cg.width, cg.height)
         }.value
         Trace.log("capture: PNG kodiert (\(encoded.0.count / 1000) kB)")
@@ -360,6 +400,7 @@ private final class LiveSession: NSObject, ScanSession, AVCaptureVideoDataOutput
             return (true, p)
         }
         guard first else { return }
+        ScannerLog.write("Sitzung geschlossen")
         for waiter in pending { waiter.resume(throwing: ScannerError.deviceNotFound) }
         stopMonitoring()
         lostContinuation.finish()

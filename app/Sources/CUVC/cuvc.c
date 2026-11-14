@@ -121,3 +121,40 @@ int cuvc_config_descriptor(unsigned char *out, int capacity) {
     (*device)->Release(device);
     return result;
 }
+
+// Meldet das Gerät am USB neu an. Das Gerät wird dafür geöffnet (mit Verdrängen eines anderen Besitzers, falls nötig) und dann neu enumeriert.
+int cuvc_reset_device(void) {
+    io_iterator_t iterator;
+    if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOUSBHostDevice"), &iterator) != KERN_SUCCESS) return -1;
+    io_service_t service, found = 0;
+    while ((service = IOIteratorNext(iterator))) {
+        if (number_property(service, CFSTR("idVendor")) == 0x04fc && number_property(service, CFSTR("idProduct")) == 0x6333) {
+            found = service;
+            break;
+        }
+        IOObjectRelease(service);
+    }
+    IOObjectRelease(iterator);
+    if (!found) return -1;
+    IOCFPlugInInterface **plugin = NULL;
+    SInt32 score;
+    IOReturn status = IOCreatePlugInInterfaceForService(found, kIOUSBDeviceUserClientTypeID, kIOCFPlugInInterfaceID, &plugin, &score);
+    IOObjectRelease(found);
+    if (status != kIOReturnSuccess || !plugin) return -2;
+    IOUSBDeviceInterface320 **device = NULL;
+    (*plugin)->QueryInterface(plugin, CFUUIDGetUUIDBytes(kIOUSBDeviceInterfaceID320), (LPVOID *)&device);
+    (*plugin)->Release(plugin);
+    if (!device) return -3;
+    int result = 0;
+    IOReturn opened = (*device)->USBDeviceOpenSeize(device);
+    if (opened != kIOReturnSuccess) opened = (*device)->USBDeviceOpen(device);
+    if (opened != kIOReturnSuccess) {
+        result = (int)opened;
+    } else {
+        IOReturn again = (*device)->USBDeviceReEnumerate(device, 0);
+        if (again != kIOReturnSuccess) result = (int)again;
+        (*device)->USBDeviceClose(device);
+    }
+    (*device)->Release(device);
+    return result;
+}

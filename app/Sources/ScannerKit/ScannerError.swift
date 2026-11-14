@@ -8,6 +8,8 @@ public enum ScannerError: Error, Equatable, LocalizedError {
     case controlFailed(name: String, code: Int)
     case encodingFailed
     case deviceBusy
+    /// Das Bild war zerstört (Bildsalat) und wurde nicht gespeichert.
+    case garbledImage
 
     public var errorDescription: String? {
         switch self {
@@ -25,6 +27,8 @@ public enum ScannerError: Error, Equatable, LocalizedError {
             "Das Bild konnte nicht kodiert werden."
         case .deviceBusy:
             "Es läuft bereits eine Aufnahme."
+        case .garbledImage:
+            "Das Bild des Scanners war zerstört (grüne und violette Streifen) und wurde nicht gespeichert. Bitte den Scanner zurücksetzen."
         }
     }
 }

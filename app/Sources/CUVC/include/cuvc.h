@@ -12,4 +12,9 @@ int cuvc_set_sharpness(int value);
 // Rückgabe: die Gesamtlänge in Bytes (auch wenn `capacity` kleiner ist), sonst ein negativer Wert (-1: Gerät nicht gefunden).
 int cuvc_config_descriptor(unsigned char *out, int capacity);
 
+// Meldet den Scanner am USB neu an (wie Abziehen und Einstecken des Kabels): Das Gerät wird geöffnet und neu enumeriert. Danach verschwindet
+// es für einige Sekunden und kommt wieder. Rückgabe: 0 = angefordert; -1 = Gerät nicht gefunden; -2, -3 = Gerätezugriff nicht zu bekommen;
+// sonst der IOReturn-Wert des Schritts, der scheiterte (Öffnen oder Neu-Anmelden).
+int cuvc_reset_device(void);
+
 #endif

@@ -46,6 +46,12 @@ struct ScanutilApp: App {
         let scanner = Self.makeScanner(ProcessInfo.processInfo.environment["SCANUTIL_MOCK"])
         // Die Oberflächentests laufen stumm und lassen die Einstellungen des Nutzers unberührt.
         let silent = ProcessInfo.processInfo.environment["SCANUTIL_NO_SOUND"] != nil
+        let reset: @Sendable () -> ScannerResetOutcome
+        if let mock = scanner as? MockScanner {
+            reset = { mock.setGarbled(false); return .requested }
+        } else {
+            reset = { ScannerReset.reenumerate() }
+        }
         let appModel = AppModel(
             scanner: scanner, store: ArchiveStore(root: URL(fileURLWithPath: path, isDirectory: true)),
             // Das Modell ist von sich aus stumm und speichert nichts: erst die App schaltet Ton und Einstellung ein.
@@ -54,7 +60,9 @@ struct ScanutilApp: App {
             sound: silent ? SilentSound() : BeepSound(), defaults: silent ? nil : .standard,
             // Gelöschte Scans kommen in den Papierkorb und lassen sich zurücklegen. Die Oberflächentests löschen endgültig,
             // sonst landeten ihre Scans im Papierkorb des Entwicklers.
-            scanDisposal: ProcessInfo.processInfo.environment["SCANUTIL_NO_TRASH"] != nil ? .permanent : .trash
+            scanDisposal: ProcessInfo.processInfo.environment["SCANUTIL_NO_TRASH"] != nil ? .permanent : .trash,
+            // Beim Mock heilt das Zurücksetzen den vorgetäuschten Bildsalat; sonst wird der echte Scanner am USB neu angemeldet.
+            scannerReset: reset
         )
         // Für die Oberflächentests: die Zielordner der Schnellablage, `Bezeichner=Pfad` getrennt durch `|`, oder nur ein Pfad.
         if let list = ProcessInfo.processInfo.environment["SCANUTIL_INBOX_DIRS"] ?? ProcessInfo.processInfo.environment["SCANUTIL_INBOX_DIR"] {
@@ -68,7 +76,7 @@ struct ScanutilApp: App {
 
     /// `SCANUTIL_MOCK`: nicht gesetzt = echter Scanner, `document` = schiefe Textseite, `document-still` = dieselbe Seite mit
     /// stehender Vorschau (die Auto-Auslösung sieht Ruhe), `document-late` = Scanner erscheint erst nach 4 Sekunden, `document-hands` = Seite mit Daumen und Finger im Bild,
-    /// `document-unplug` = wird 5 Sekunden nach dem Verbinden abgezogen und kommt 3 Sekunden später wieder, `noise` = Rauschen (Automatik unsicher),
+    /// `document-garbled` = liefert Bildsalat, bis „Scanner zurücksetzen“ gedrückt wird, `document-unplug` = wird 5 Sekunden nach dem Verbinden abgezogen und kommt 3 Sekunden später wieder, `noise` = Rauschen (Automatik unsicher),
     /// jeder andere Wert = Graustufenverlauf. Für Entwicklung und die Oberflächentests.
     private static func makeScanner(_ mode: String?) -> any ScannerPort {
         switch mode {
@@ -78,6 +86,7 @@ struct ScanutilApp: App {
         case "document-late": SyntheticPage.scanner(delivering: SyntheticPage.textPage(width: 1600, height: 1600, tiltCounterClockwise: 6, background: 10, raggedEdges: 30), appearsAfter: 4)
         case "document-unplug": SyntheticPage.scanner(delivering: SyntheticPage.textPage(width: 1600, height: 1600, tiltCounterClockwise: 6, background: 10, raggedEdges: 30), scheduledUnplug: (after: 5, returnsAfter: 3))
         case "document-hands": SyntheticPage.scanner(delivering: SyntheticPage.pageWithThumb())
+        case "document-garbled": SyntheticPage.scanner(delivering: SyntheticPage.textPage(width: 1600, height: 1600, tiltCounterClockwise: 6, background: 10, raggedEdges: 30), garbled: true)
         case "noise": SyntheticPage.scanner(delivering: SyntheticPage.noise(width: 1200, height: 1200))
         default: MockScanner()
         }
