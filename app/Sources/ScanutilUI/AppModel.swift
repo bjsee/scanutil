@@ -450,7 +450,8 @@ public final class AppModel {
     static let connectionLostText = "Die Verbindung zum Scanner ging verloren. Ist er noch angeschlossen und eingeschaltet?"
 
     static let scannerStuckText = "Der Scanner liefert keine Bilder mehr. Das passiert, wenn am Gerät die Taste oder der Fußtaster gedrückt wurde. "
-        + "Bitte das USB-Kabel des Scanners abziehen und wieder einstecken. Aufnehmen geht mit der Leertaste oder der Schaltfläche in der App."
+        + "Bitte „Scanner zurücksetzen“ drücken (das meldet ihn am USB neu an); hilft das nicht, das USB-Kabel abziehen und wieder einstecken. "
+        + "Aufnehmen geht mit der Leertaste oder der Schaltfläche in der App."
 
     /// Nach einer Weile ohne Verlust gilt der Scanner wieder als gesund.
     private func scheduleHealthCheck() {
