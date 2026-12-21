@@ -53,6 +53,43 @@ struct ScanDocumentTests {
         #expect(movedMissing == false)
     }
 
+    @Test func movePagesMovesABlockAndKeepsItsOrder() {
+        var doc = ScanDocument(title: "T")
+        let p = (0..<5).map { _ in page() }
+        p.forEach { doc.append($0) }
+        // Block 1 und 3 (in Dokumentreihenfolge, egal wie angegeben) an den Anfang
+        let r1 = doc.movePages(ids: [p[3].id, p[1].id], to: 0)
+        #expect(r1)
+        #expect(titles(doc) == [p[1].id, p[3].id, p[0].id, p[2].id, p[4].id])
+        // an eine Stelle: danach trägt die erste verschobene Seite diese Position
+        let r2 = doc.movePages(ids: [p[1].id, p[3].id], to: 2)
+        #expect(r2)
+        #expect(titles(doc) == [p[0].id, p[2].id, p[1].id, p[3].id, p[4].id])
+    }
+
+    @Test func movePagesClampsAndIgnoresNoOpsAndUnknownIDs() {
+        var doc = ScanDocument(title: "T")
+        let a = page(), b = page(), c = page()
+        [a, b, c].forEach { doc.append($0) }
+        let r3 = doc.movePages(ids: [a.id], to: 99)
+        #expect(r3)                       // ans Ende begrenzt
+        #expect(titles(doc) == [b.id, c.id, a.id])
+        let r4 = doc.movePages(ids: [a.id], to: -4)
+        #expect(r4)                       // an den Anfang begrenzt
+        #expect(titles(doc) == [a.id, b.id, c.id])
+        let revision = doc.revision
+        let r5 = doc.movePages(ids: [a.id], to: 0)
+        #expect(!r5, "Gleiche Stelle ändert nichts")
+        let r6 = doc.movePages(ids: [UUID()], to: 0)
+        #expect(!r6, "Unbekannte Seite")
+        let r7 = doc.movePages(ids: [], to: 0)
+        #expect(!r7)
+        #expect(doc.revision == revision)
+        let r8 = doc.movePages(ids: [b.id, UUID()], to: 2)
+        #expect(r8, "Unbekannte Kennungen zählen nicht")
+        #expect(titles(doc) == [a.id, c.id, b.id])
+    }
+
     @Test func replaceKeepsPosition() {
         var doc = ScanDocument(title: "T")
         let a = page(), b = page(), c = page()

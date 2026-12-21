@@ -63,6 +63,32 @@ struct SerieBearbeitenOberflaechenTests {
         #expect(s.app.wait { s.app.element("editor-page-1") != nil })
     }
 
+    @Test func aPageMovesOneStepAndToATypedPositionAndIsSaved() throws {
+        let s = try recordedSeries(scans: 3); defer { s.close() }
+        func order() -> [String] { s.pages.compactMap { $0["id"] as? String } }
+        let start = order()
+        #expect(start.count == 3)
+        openEditor(s)
+        #expect(s.app.wait { s.app.element("editor-page-3") != nil })
+        #expect(s.app.press("editor-page-1"))
+        #expect(s.app.wait { s.app.element("editor-move-later") != nil })
+        #expect(s.app.isEnabled("editor-move-earlier") == false, "Die erste Seite kann nicht weiter nach vorn")
+
+        // Eine Stelle nach hinten.
+        #expect(s.app.press("editor-move-later"))
+        #expect(s.app.wait(timeout: 10) { order() == [start[1], start[0], start[2]] }, "Reihenfolge: \(order())")
+        #expect(s.app.wait { s.app.element("editor-undo-note") != nil }, "Rückgängig fehlt")
+
+        // Auf Position 3 tippen.
+        #expect(s.app.type("3", into: "editor-move-position"))
+        #expect(s.app.press("editor-move-to"))
+        #expect(s.app.wait(timeout: 10) { order() == [start[1], start[2], start[0]] }, "Reihenfolge: \(order())")
+
+        // Rückgängig bringt die vorige Reihenfolge zurück.
+        #expect(s.app.press("editor-undo-remove"))
+        #expect(s.app.wait(timeout: 10) { order() == [start[1], start[0], start[2]] }, "Reihenfolge: \(order())")
+    }
+
     @Test func markedPagesGetPaperBrighteningTogetherAndTheOthersStayAsTheyAre() throws {
         let s = try recordedSeries(scans: 3); defer { s.close() }
         func toneEnabled(_ page: Int) -> Bool? {

@@ -191,6 +191,22 @@ public struct ScanDocument: Codable, Equatable, Identifiable, Sendable {
         return true
     }
 
+    /// Verschiebt mehrere Seiten als Block, in ihrer bisherigen Reihenfolge: `index` ist die Position (ab 0), an der danach die erste
+    /// der verschobenen Seiten steht. Sie wird so begrenzt, dass der Block ins Dokument passt. Unbekannte Kennungen zählen nicht.
+    /// Gibt `false` zurück, wenn es keine der Seiten gibt oder sich die Reihenfolge nicht ändert (dann bleibt auch `revision`).
+    @discardableResult
+    public mutating func movePages(ids: [UUID], to index: Int) -> Bool {
+        let wanted = Set(ids)
+        let block = pages.filter { wanted.contains($0.id) }
+        guard !block.isEmpty else { return false }
+        var rest = pages.filter { !wanted.contains($0.id) }
+        rest.insert(contentsOf: block, at: min(max(index, 0), rest.count))
+        guard rest.map(\.id) != pages.map(\.id) else { return false }
+        pages = rest
+        revision += 1
+        return true
+    }
+
     /// Ersetzt die Seite durch eine neue an derselben Position, etwa nach einem Neuscan.
     @discardableResult
     public mutating func replacePage(id: UUID, with page: DocumentPage) -> Bool {

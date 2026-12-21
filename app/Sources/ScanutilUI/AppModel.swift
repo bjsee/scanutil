@@ -1077,6 +1077,21 @@ public final class AppModel {
         return count
     }
 
+    /// Verschiebt Seiten einer Serie als Block an eine neue Stelle: `position` zählt ab 1 und ist die Nummer, die die erste der
+    /// verschobenen Seiten danach trägt (siehe `ScanDocument.movePages`). Die Schnellablage ordnet sich anders (nach Dokumenten) und
+    /// bleibt außen vor. „Rückgängig“ stellt die alte Reihenfolge her. Gibt zurück, ob sich etwas geändert hat.
+    @discardableResult
+    public func movePages(documentID: UUID, pageIDs: [UUID], to position: Int) -> Bool {
+        guard var document = latestDocument(id: documentID), !document.isInbox else { return false }
+        let before = document
+        guard document.movePages(ids: pageIDs, to: position - 1) else { return false }
+        let count = Set(pageIDs).intersection(before.pages.map(\.id)).count
+        undoablePageRemoval = before
+        undoNote = count == 1 ? "Eine Seite wurde verschoben." : "\(count) Seiten wurden verschoben."
+        commit(document)
+        return true
+    }
+
     /// Fügt zwei Seiten zu einer zusammen (zwei Aufnahmen eines großen Plans): Der Scan der zweiten wird der rechte Teil der ersten.
     /// Die zweite Seite verschwindet aus der Liste; „Rückgängig“ und `unjoinPage` bringen sie zurück. Gibt zurück, ob es ging.
     @discardableResult
