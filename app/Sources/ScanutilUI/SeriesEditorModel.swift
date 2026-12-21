@@ -68,6 +68,11 @@ public final class SeriesEditorModel {
     /// Die markierten Seiten, die es im Dokument noch gibt, in Dokumentreihenfolge.
     public func marked(in document: ScanDocument) -> [UUID] { document.pages.map(\.id).filter { markedIDs.contains($0) } }
 
+    /// Welche Seiten sich mitbewegen, wenn `id` verschoben wird: alle markierten, wenn `id` dazugehört, sonst nur `id`.
+    public func pagesToMove(dragging id: UUID, in document: ScanDocument) -> [UUID] {
+        markedIDs.contains(id) ? marked(in: document) : [id]
+    }
+
     /// Seiten in Dokumentreihenfolge, die der Filter durchlässt.
     public func visiblePages(of document: ScanDocument, review: DocumentReview) -> [DocumentPage] {
         document.pages.filter { page in review.pages[page.id].map(filter.matches) ?? (filter == .all) }

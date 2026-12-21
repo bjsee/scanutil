@@ -19,6 +19,8 @@ public struct SeriesEditorView: View {
     @State private var previewMode = PagePreview.Mode.original
     /// Was die letzte Aktion auf markierte Seiten bewirkt hat („Papier aufhellen bei 5 von 8 Seiten geändert“).
     @State private var batchNote: String?
+    /// Die Zielposition im Feld „Verschieben auf Position“.
+    @State private var moveText = ""
     /// Der Winkel im Feld der Leiste für markierte Seiten.
     @State private var batchRotationText = "0"
     /// Welcher Teil einer verbundenen Seite gerade bearbeitet wird (Teil 1 links, Teil 2 rechts), je Seite.
@@ -274,6 +276,13 @@ public struct SeriesEditorView: View {
         return ZStack(alignment: .topLeading) {
             PageCard(model: model, documentID: document.id, page: page, number: number, review: review.pages[page.id],
                      selected: editor.selectedPageID == page.id, height: cardHeight, marked: marked)
+                .draggable(page.id.uuidString)
+                .dropDestination(for: String.self) { items, _ in
+                    // Die gezogene Seite (mit allen markierten, wenn sie dazugehört) nimmt den Platz der Karte ein, auf die sie fällt.
+                    guard document.isInbox == false, let raw = items.first, let dragged = UUID(uuidString: raw),
+                          document.page(id: dragged) != nil else { return false }
+                    return moveSelection(document, dragging: dragged, to: number)
+                }
                 .onTapGesture {
                     let flags = NSEvent.modifierFlags
                     if flags.contains(.command) { editor.toggleMark(page.id) }
@@ -445,6 +454,7 @@ public struct SeriesEditorView: View {
                 PagePreview(model: model, documentID: document.id, page: page, part: part, mode: $previewMode)
                 findings(pageReview)
                 Divider()
+                if !document.isInbox { orderControls(document, page: page, number: number) }
                 tools(document, page: page, part: part)
                 if document.isInbox, let group = document.group(of: page.id), group.pageIDs.first != page.id {
                     Button("Ab dieser Seite als eigenes Dokument") { model.splitInboxPage(documentID: document.id, pageID: page.id) }
@@ -476,6 +486,44 @@ public struct SeriesEditorView: View {
             .padding(12)
         } else {
             Text("Wähle eine Seite.").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    /// Verschiebt die Seite (mit den markierten, wenn sie dazugehört) so, dass sie danach die Nummer `position` trägt, und lässt die
+    /// verschobene Seite gewählt. Gibt zurück, ob sich die Reihenfolge geändert hat.
+    @discardableResult
+    private func moveSelection(_ document: ScanDocument, dragging id: UUID, to position: Int) -> Bool {
+        let ids = editor.pagesToMove(dragging: id, in: document)
+        guard model.movePages(documentID: document.id, pageIDs: ids, to: position) else { return false }
+        editor.selectedPageID = id
+        return true
+    }
+
+    /// Reihenfolge: Seite eine Stelle nach vorn oder hinten, oder auf eine eingetippte Position. Der Weg für lange Serien, wenn eine
+    /// nachgescannte Seite vom Ende an ihren Platz soll.
+    private func orderControls(_ document: ScanDocument, page: DocumentPage, number: Int) -> some View {
+        let total = document.pages.count
+        let count = editor.pagesToMove(dragging: page.id, in: document).count
+        let target = Int(moveText.trimmingCharacters(in: .whitespaces))
+        return HStack(spacing: 6) {
+            Text(count > 1 ? "\(count) Seiten:" : "Reihenfolge:").foregroundStyle(.secondary)
+            Button { moveSelection(document, dragging: page.id, to: number - 1) } label: { Image(systemName: "arrow.left") }
+                .keyboardShortcut(.leftArrow, modifiers: .option).disabled(number <= 1)
+                .help("Eine Stelle nach vorn (⌥←)")
+                .accessibilityLabel("Eine Stelle nach vorn").accessibilityIdentifier("editor-move-earlier")
+            Button { moveSelection(document, dragging: page.id, to: number + 1) } label: { Image(systemName: "arrow.right") }
+                .keyboardShortcut(.rightArrow, modifiers: .option).disabled(number >= total)
+                .help("Eine Stelle nach hinten (⌥→)")
+                .accessibilityLabel("Eine Stelle nach hinten").accessibilityIdentifier("editor-move-later")
+            Text("auf Position")
+            TextField("Nr.", text: $moveText)
+                .frame(width: 50).multilineTextAlignment(.trailing)
+                .onSubmit { if let target { moveSelection(document, dragging: page.id, to: target); moveText = "" } }
+                .accessibilityLabel("Zielposition").accessibilityIdentifier("editor-move-position")
+            Text("von \(total)").foregroundStyle(.secondary)
+            Button("Verschieben") { if let target { moveSelection(document, dragging: page.id, to: target); moveText = "" } }
+                .disabled(target == nil)
+                .accessibilityIdentifier("editor-move-to")
         }
     }
 
