@@ -1141,26 +1141,65 @@ public final class AppModel {
         return true
     }
 
+    /// Die Aufnahmen der Seiten in der Reihenfolge des Dokuments, jede einmal (bei verbundenen Seiten beide).
+    private func scanIDs(documentID: UUID, pageIDs: [UUID]) -> [UUID] {
+        let wanted = Set(pageIDs)
+        var seen = Set<UUID>()
+        return (latestDocument(id: documentID)?.pages ?? []).filter { wanted.contains($0.id) }
+            .flatMap(\.scanIDs).filter { seen.insert($0).inserted }
+    }
+
+    /// Wie viele Seiten beim Neu-Erkennen dieser Seiten ihre Änderungen von Hand verlieren. Zählt auch die nicht gewählte Hälfte
+    /// einer Doppelseite, sie wird mit ausgewertet.
+    public func handChanged(documentID: UUID, pageIDs: [UUID]) -> Int {
+        let scans = Set(scanIDs(documentID: documentID, pageIDs: pageIDs))
+        func changed(_ c: Corrections) -> Bool {
+            if c.crop.source == .manual || c.rotation.source == .manual { return true }
+            if c.handRemoval.source == .manual && c.handRemoval.hasMask { return true }
+            return c.dewarp.source == .manual && c.dewarp.hasField
+        }
+        let pages = latestDocument(id: documentID)?.pages ?? []
+        return pages.filter { page in
+            guard !scans.isDisjoint(with: page.scanIDs) else { return false }
+            if changed(page.corrections) { return true }
+            return page.joined.map { changed($0.corrections) } ?? false
+        }.count
+    }
+
+    /// Erkennt die Aufnahmen der Seiten nacheinander neu. `progress` meldet vor jeder Aufnahme ihre Nummer und die Anzahl.
+    /// Gibt zurück, wie viele Aufnahmen ausgewertet wurden.
+    @discardableResult
+    public func reanalyzePages(documentID: UUID, pageIDs: [UUID], progress: (Int, Int) -> Void = { _, _ in }) async -> Int {
+        let ids = scanIDs(documentID: documentID, pageIDs: pageIDs)
+        var done = 0
+        for (index, scanID) in ids.enumerated() {
+            progress(index + 1, ids.count)
+            if await reanalyzeScan(documentID: documentID, scanID: scanID) { done += 1 }
+        }
+        return done
+    }
+
     /// Erkennt die Aufnahme einer Seite neu und verwirft dabei Änderungen von Hand. Bei einer Doppelseite beide Seiten.
-    public func reanalyzeScan(documentID: UUID, scanID: UUID) async {
+    @discardableResult
+    public func reanalyzeScan(documentID: UUID, scanID: UUID) async -> Bool {
         let store = self.store, size = thumbnailSize
         let image: CGImage? = await Task.detached {
             guard let record = try? store.load(id: scanID) else { return nil }
             return store.thumbnail(for: record, maxPixelSize: size)
         }.value
-        guard let image else { post(.error, "Die Aufnahme konnte nicht gelesen werden."); return }
+        guard let image else { post(.error, "Die Aufnahme konnte nicht gelesen werden."); return false }
         let isBook = latestDocument(id: documentID)?.pages.contains { $0.scanID == scanID && $0.region != .whole } ?? false
         if isBook {
             await analyzeBookScan(id: scanID, image: image, force: true)
             clearReviewed(documentID: documentID, scanID: scanID)
-            return
+            return true
         }
 
         analyzing.insert(scanID)
         let analyze = self.analyze
         let result = await Task.detached { analyze(image) }.value
         analyzing.remove(scanID)
-        guard var document = latestDocument(id: documentID) else { return }
+        guard var document = latestDocument(id: documentID) else { return false }
         var turnedPages: [UUID] = []
         for index in document.pages.indices {
             let pageID = document.pages[index].id
@@ -1191,6 +1230,7 @@ public final class AppModel {
         } else {
             for warning in result.warnings { post(.warning, warning, scanID: scanID, asMessage: false) }
         }
+        return true
     }
 
     /// Vorschau einer Seite so, wie sie ins PDF käme (Zuschnitt, Drehung, Handentfernung).
