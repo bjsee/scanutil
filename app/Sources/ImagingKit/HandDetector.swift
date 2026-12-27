@@ -71,8 +71,11 @@ public enum HandDetector {
     static let minimumArea = 0.0015
     /// Marker sind klein, aber unverwechselbar gelb: Fläche eines einzelnen Markers samt Punktfeld, als Anteil des Bildes.
     static let markerArea = 0.0005...0.05
-    /// So weit reicht der Randstreifen im Inneren der Seite, als Anteil der kürzeren Seitenkante.
+    /// So weit reicht der Randstreifen für Marker im Inneren der Seite, als Anteil der kürzeren Seitenkante.
     static let edgeZone = 0.10
+    /// Haut muss die Seitenkante erreichen, denn eine Hand kommt von außen. Das Spiel fängt ungenau erkannte Ecken auf.
+    /// Mit dem breiten Streifen der Marker galt ein gedrucktes Foto mit warmem Farbstich nahe am Rand als Hand.
+    static let skinEdgeZone = 0.02
 
     /// - Parameter page: Rand der Seite oder Doppelseite in normierten Bildkoordinaten. Ohne Angabe gilt der Bildrand.
     public static func detect(in image: CGImage, page: Quad? = nil) -> HandDetection? {
@@ -84,14 +87,18 @@ public enum HandDetector {
         }
         skin = close(skin, width: w, height: h, radius: max(2, w / 200))
 
-        let edge = edgeZoneCells(page: page, width: w, height: h)
+        let edge = edgeZoneCells(page: page, share: edgeZone, width: w, height: h)
+        let skinEdge = edgeZoneCells(page: page, share: skinEdgeZone, width: w, height: h)
         let labeled = components(skin, width: w, height: h)
         let minimum = max(20, Int(minimumArea * Double(w * h)))
         var mask = [UInt8](repeating: 0, count: w * h)
         var kept = 0
         for component in labeled where component.cells.count >= minimum {
-            // Eine Hand hält das Buch von außen: sie berührt den Randstreifen. Eine Zeichnung mitten auf der Seite nicht.
-            guard component.cells.contains(where: { edge[$0] }) else { continue }
+            // Eine Hand hält das Buch von außen: sie erreicht die Seitenkante. Eine Zeichnung oder ein Foto auf der Seite nicht.
+            // Bei bekannter Seite genügt dort nicht ein Pixel, sondern ein Viertel der kleinsten Handfläche: Ein schmaler Saum
+            // (unter der Spitze einer Klemme) verband sonst ein Foto mit der Kante.
+            let needed = page == nil ? 1 : minimum / 4
+            guard component.cells.lazy.filter({ skinEdge[$0] }).prefix(needed).count == needed else { continue }
             for cell in component.cells { mask[cell] = 255 }
             kept += 1
         }
@@ -233,7 +240,7 @@ public enum HandDetector {
     }
 
     /// Zellen, die im Randstreifen der Seite oder außerhalb liegen.
-    private static func edgeZoneCells(page: Quad?, width w: Int, height h: Int) -> [Bool] {
+    private static func edgeZoneCells(page: Quad?, share: Double, width w: Int, height h: Int) -> [Bool] {
         var zone = [Bool](repeating: false, count: w * h)
         guard let quad = page else {
             // Ohne Seitenrand: der Bildrand.
@@ -244,7 +251,7 @@ public enum HandDetector {
         let corners = [quad.topLeft, quad.topRight, quad.bottomRight, quad.bottomLeft]
             .map { CGPoint(x: $0.x * Double(w), y: $0.y * Double(h)) }
         let shortSide = min(distance(corners[0], corners[1]), distance(corners[0], corners[3]))
-        let band = edgeZone * Double(shortSide)
+        let band = share * Double(shortSide)
         for y in 0..<h {
             for x in 0..<w {
                 let p = CGPoint(x: Double(x) + 0.5, y: Double(y) + 0.5)
