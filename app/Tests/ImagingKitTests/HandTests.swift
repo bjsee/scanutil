@@ -113,6 +113,22 @@ struct HandTests {
         #expect(found.regions == 1)
     }
 
+    @Test func aWarmTintedPhotoThatOnlyComesCloseToThePageEdgeIsNotAHand() {
+        // Ein gedrucktes Foto mit Farbstich (Ziegel, Fahne) reicht bis in die Nähe der Seitenkante, erreicht sie aber nicht.
+        // Eine Hand kommt von außen und kreuzt die Kante.
+        var c = bookPage()
+        c.rect(520, 300, 675, 500, skin)   // endet 25 Pixel vor der rechten Seitenkante (x = 700)
+        #expect(HandDetector.detect(in: c.image(), page: pageQuad) == nil)
+    }
+
+    @Test func aPhotoThatReachesThePageEdgeOnlyThroughAThinSliverIsNotAHand() {
+        // Unter der Spitze einer Klemme liegt ein schmaler hautfarbener Saum. Er darf ein Foto daneben nicht zur Hand machen.
+        var c = bookPage()
+        c.rect(520, 300, 675, 500, skin)
+        c.rect(675, 400, 698, 404, skin)   // Brücke bis zur Seitenkante
+        #expect(HandDetector.detect(in: c.image(), page: pageQuad) == nil)
+    }
+
     @Test func findsAMarkerWithItsDotPatternAndCountsItAsMarker() throws {
         var c = bookPage()
         c.rect(640, 380, 760, 440, yellow)                       // Marker, ragt über den rechten Seitenrand
