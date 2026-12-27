@@ -56,7 +56,8 @@ public enum BookAnalyzer {
         let gutter = GutterDetector.detect(
             in: working,
             xRange: max(0, centerX - halfWindow)...min(1, centerX + halfWindow),
-            yRange: (box.minY + 0.1 * height)...(box.maxY - 0.1 * height)
+            yRange: (box.minY + 0.02 * height)...(box.maxY - 0.02 * height),
+            slope: outer.map { _ in sideSlope(of: outerQuad) }
         )
         if gutter == nil { warnings.append("Der Falz wurde nicht gefunden, die Seiten sind in der Mitte geteilt.") }
         else if let g = gutter, g.confidence < Corrections.defaultConfidenceThreshold { warnings.append("Der Falz ist unsicher.") }
@@ -123,6 +124,12 @@ public enum BookAnalyzer {
         guard detection.plausibility >= 0.5 else { return false }
         let box = boundingBox(of: detection.quad)
         return (box.maxX - box.minX) > (box.maxY - box.minY)
+    }
+
+    /// Mittlere Neigung dx/dy der linken und rechten Außenkante. Der Falz läuft ungefähr gleich.
+    private static func sideSlope(of quad: Quad) -> Double {
+        func slope(_ a: NormalizedPoint, _ b: NormalizedPoint) -> Double { abs(b.y - a.y) > 1e-9 ? (b.x - a.x) / (b.y - a.y) : 0 }
+        return (slope(quad.topLeft, quad.bottomLeft) + slope(quad.topRight, quad.bottomRight)) / 2
     }
 
     private static func boundingBox(of quad: Quad) -> (minX: Double, maxX: Double, minY: Double, maxY: Double) {

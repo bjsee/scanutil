@@ -24,9 +24,12 @@ public struct Gutter: Equatable, Sendable {
     public var slope: Double { xBottom - xTop }
 }
 
-/// Findet den Falz im Schatten zwischen zwei Seiten. Der Falz ist dort, wo das Papier über die Höhe hinweg am dunkelsten ist.
+/// Findet den Falz zwischen zwei Seiten, auf zwei Wegen.
 ///
-/// Je Bildband wird für jede Spalte ein heller Perzentilwert gebildet. Textzeilen haben darauf kaum Einfluss, der
+/// Zuerst als feine, durchgehende Linie (gehefteter Bogen, flach liegendes Heft): Gesucht wird die eine Gerade, auf der über
+/// möglichst die ganze Höhe das Papier beiderseits heller ist. Text und Fotos ergeben das nur stellenweise.
+///
+/// Gibt es keine solche Linie, als breiter Schatten (Buch): Je Bildband wird für jede Spalte ein heller Perzentilwert gebildet. Textzeilen haben darauf kaum Einfluss, der
 /// Schatten im Falz bleibt in jeder Zeile dunkel. Das Minimum des Profils ist die Lage des Falzes im Band,
 /// durch die Lagen aller Bänder wird eine Gerade gelegt.
 public enum GutterDetector {
@@ -38,13 +41,108 @@ public enum GutterDetector {
     static let minimumBands = 4
 
     /// - Parameters:
+    ///   - slope: Erwartete Neigung dx/dy (normiert), etwa die der Außenkanten. Mit ihr wird ein unpassender Fund durch die Mitte ersetzt.
     ///   - xRange: Suchfenster in x, normiert. Der Falz liegt in der Nähe der Mitte des Buchs.
     ///   - yRange: Höhenbereich, in dem gemessen wird, normiert. Die Ränder oben und unten bleiben außen vor.
     public static func detect(in image: CGImage, xRange: ClosedRange<Double> = 0.35...0.65,
-                              yRange: ClosedRange<Double> = 0.1...0.9) -> Gutter? {
+                              yRange: ClosedRange<Double> = 0.1...0.9, slope: Double? = nil) -> Gutter? {
         guard let gray = GrayBitmap(image, maxDimension: 1000) else { return nil }
-        return detect(gray, xRange: xRange, yRange: yRange)
+        guard let found = crease(in: gray, xRange: xRange, yRange: yRange, slope: slope ?? 0)
+                ?? detect(gray, xRange: xRange, yRange: yRange) else { return nil }
+        guard let slope else { return found }
+        return plausible(found, expectedSlope: slope, center: (xRange.lowerBound + xRange.upperBound) / 2,
+                         middle: (yRange.lowerBound + yRange.upperBound) / 2)
     }
+
+    /// Größte Abweichung der Neigung von den Außenkanten, bei der eine Linie noch der Falz sein kann.
+    static let slopeTolerance = 0.04
+    /// Unterhalb der Sicherheitsschwelle darf ein Fund höchstens so weit (normiert) neben der Mitte liegen.
+    static let weakOffset = 0.012
+
+    /// Sind die Außenkanten bekannt, muss der Falz ungefähr parallel zu ihnen laufen, und ein schwach belegter Fund abseits der
+    /// Mitte ist meist eine Spaltenkante. Dann ist die Mitte die bessere Teilung: mit Sicherheit 0, damit die Seite geprüft wird.
+    static func plausible(_ gutter: Gutter, expectedSlope: Double, center: Double, middle: Double) -> Gutter {
+        let parallel = abs(gutter.slope - expectedSlope) <= slopeTolerance
+        let weakAndOff = gutter.confidence < Corrections.defaultConfidenceThreshold && abs(gutter.x(atY: middle) - center) > weakOffset
+        guard !parallel || weakAndOff else { return gutter }
+        let top = center - expectedSlope * middle
+        return Gutter(xTop: top, xBottom: top + expectedSlope, confidence: 0)
+    }
+
+    // MARK: Feine Linie
+
+    /// Mindestanteil der Zeilen, in denen die Linie zu sehen sein muss.
+    static let creaseMinimumCoverage = 0.65
+    /// Ab diesem Helligkeitsunterschied (von 255) zu beiden Seiten zählt eine Zeile zur Linie.
+    static let creaseContrast = 2.0
+    /// Abstände in Punkten, in denen beiderseits der Linie verglichen wird. Breitere Täler sind ein Schatten, keine Linie.
+    static let creaseReach = [3, 5, 8]
+    /// Ein Punkt, der dunkler ist als dieser Anteil des Papiers daneben, gilt als Druckfarbe und zählt nicht.
+    static let creaseInkShare: Float = 0.82
+
+    static func crease(in gray: GrayBitmap, xRange: ClosedRange<Double>, yRange: ClosedRange<Double>, slope: Double) -> Gutter? {
+        let width = gray.width, height = gray.height, reach = creaseReach.max()!
+        let y0 = max(1, Int(yRange.lowerBound * Double(height))), y1 = min(height - 1, Int(yRange.upperBound * Double(height)))
+        let x0 = xRange.lowerBound * Double(width), x1 = xRange.upperBound * Double(width)
+        guard y1 - y0 >= 40, x1 - x0 >= 16 else { return nil }
+        // Neigung in Punkten je Zeile, dazu ein kleiner Spielraum um die erwartete.
+        let expected = slope * Double(width) / Double(height)
+        let slopes = (-10...10).map { expected + Double($0) * 0.003 }
+        let spill = Int((abs(expected) + 0.03) * Double(y1 - y0) / 2) + 2
+        let lo = max(reach, Int(x0) - spill), hi = min(width - reach, Int(x1) + spill)
+        guard hi - lo >= 16 else { return nil }
+
+        // Je Punkt: Wie viel heller ist es auf beiden Seiten? Senkrecht über drei Zeilen geglättet gegen Körnung.
+        let rows = Array(stride(from: y0, to: y1, by: 2)), columns = hi - lo
+        var response = [Float](repeating: 0, count: rows.count * columns)
+        var smooth = [Float](repeating: 0, count: width)
+        for (r, y) in rows.enumerated() {
+            for x in (lo - reach)..<(hi + reach) {
+                smooth[x] = (Float(gray.pixels[(y - 1) * width + x]) + Float(gray.pixels[y * width + x])
+                             + Float(gray.pixels[(y + 1) * width + x])) / 3
+            }
+            for x in lo..<hi {
+                var best: Float = 0
+                for d in creaseReach {
+                    let paper = min(smooth[x - d], smooth[x + d])
+                    // Ein Falz ist nur etwas dunkler als das Papier. Viel dunkler ist Druckfarbe: Rahmen, Striche, Fotokanten.
+                    if smooth[x] >= paper * creaseInkShare { best = max(best, paper - smooth[x]) }
+                }
+                response[r * columns + x - lo] = best
+            }
+        }
+
+        let middleRow = Double(y0 + y1) / 2, center = (x0 + x1) / 2
+        // Der Falz liegt nahe der Mitte des Buchs: Weiter außen braucht es deutlich mehr Belege.
+        let sigma = (x1 - x0) * 0.1
+        var best: (score: Double, x: Double, slope: Double, coverage: Double, strength: Double)?
+        for s in slopes {
+            let shifts = rows.map { s * (Double($0) - middleRow) }
+            for x in stride(from: x0, through: x1, by: 0.5) {
+                var hits = 0, sum = 0.0
+                for r in rows.indices {
+                    let c = Int((x + shifts[r]).rounded()) - lo
+                    guard c >= 1, c < columns - 1 else { continue }
+                    let i = r * columns + c
+                    let value = max(response[i - 1], response[i], response[i + 1])
+                    if Double(value) > creaseContrast { hits += 1 }
+                    sum += Double(min(value, 12))
+                }
+                let coverage = Double(hits) / Double(rows.count), strength = sum / Double(rows.count)
+                let offset = (x - center) / sigma
+                let score = coverage * strength * exp(-offset * offset / 2)
+                if score > (best?.score ?? 0) { best = (score, x, s, coverage, strength) }
+            }
+        }
+        // Am Rand des Fensters ist es eher eine Kante als der Falz.
+        guard let found = best, found.coverage >= creaseMinimumCoverage,
+              found.x > x0 + 2, found.x < x1 - 2 else { return nil }
+        let confidence = max(0, min(1, (found.coverage - 0.55) / 0.35, found.strength / 6))
+        let top = found.x - found.slope * middleRow
+        return Gutter(xTop: top / Double(width), xBottom: (top + found.slope * Double(height)) / Double(width), confidence: confidence)
+    }
+
+    // MARK: Schatten
 
     static func detect(_ gray: GrayBitmap, xRange: ClosedRange<Double>, yRange: ClosedRange<Double>) -> Gutter? {
         let x0 = max(0, Int(xRange.lowerBound * Double(gray.width)))

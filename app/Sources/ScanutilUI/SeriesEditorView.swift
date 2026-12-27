@@ -19,6 +19,9 @@ public struct SeriesEditorView: View {
     @State private var previewMode = PagePreview.Mode.original
     /// Was die letzte Aktion auf markierte Seiten bewirkt hat („Papier aufhellen bei 5 von 8 Seiten geändert“).
     @State private var batchNote: String?
+    @State private var reanalyzing = false
+    @State private var askReanalyze = false
+    @State private var handChanges = 0
     /// Die Zielposition im Feld „Verschieben auf Position“.
     @State private var moveText = ""
     /// Der Winkel im Feld der Leiste für markierte Seiten.
@@ -326,6 +329,20 @@ public struct SeriesEditorView: View {
                     .accessibilityIdentifier("editor-batch-join")
                 }
                 Divider().frame(height: 16)
+                Button("Neu erkennen") {
+                    handChanges = model.handChanged(documentID: document.id, pageIDs: ids)
+                    if handChanges > 0 { askReanalyze = true } else { reanalyzeMarked(document, ids) }
+                }
+                .disabled(reanalyzing)
+                .help("Lässt die Automatik die Scans aller markierten Seiten neu auswerten (Zuschnitt, Falz, Drehung)")
+                .accessibilityIdentifier("editor-batch-reanalyze")
+                .confirmationDialog("Änderungen von Hand verwerfen?", isPresented: $askReanalyze) {
+                    Button("Verwerfen und neu erkennen", role: .destructive) { reanalyzeMarked(document, ids) }
+                    Button("Abbrechen", role: .cancel) {}
+                } message: {
+                    Text("\(handChanges) Seite\(handChanges == 1 ? " wurde" : "n wurden") von Hand geändert. Neu erkennen ersetzt diese Änderungen.")
+                }
+                Divider().frame(height: 16)
                 HStack(spacing: 6) {
                     Text("Zuschnitt").font(.callout)
                     Button(cropTitle) {
@@ -396,6 +413,15 @@ public struct SeriesEditorView: View {
             let halves = document.pages.filter { ids.contains($0.id) && $0.region != .whole }.count
             if halves > 0 { note += " \(halves) Buchhälfte\(halves == 1 ? "" : "n") übersprungen." }
             batchNote = note
+        }
+    }
+
+    private func reanalyzeMarked(_ document: ScanDocument, _ ids: [UUID]) {
+        reanalyzing = true
+        Task {
+            let n = await model.reanalyzePages(documentID: document.id, pageIDs: ids) { batchNote = "Erkenne neu: Scan \($0) von \($1) …" }
+            batchNote = "\(n) Scan\(n == 1 ? "" : "s") neu erkannt."
+            reanalyzing = false
         }
     }
 

@@ -46,6 +46,33 @@ struct SeriesEditingModelTests {
         return condition()
     }
 
+    // MARK: Markierte Seiten neu erkennen
+
+    @Test func reanalyzingMarkedPagesTreatsEachScanOnceAndLeavesTheOthersAlone() async throws {
+        let (model, _, dir) = await makeModel(); defer { try? FileManager.default.removeItem(at: dir) }
+        model.startSeries(title: "Buch", book: true)
+        for _ in 0..<3 { await model.scan() }
+        let id = try #require(model.series?.id)
+        #expect(await eventually { model.series?.pages.count == 6 && model.series?.pages.allSatisfy { $0.analysis == Self.spread } == true })
+        let pages = try #require(model.series?.pages)
+        for page in pages { model.updatePages(documentID: id, pageIDs: [page.id]) { _, c in c.setRotation(degrees: 4) } }
+        model.setReviewed(true, documentID: id, pageIDs: pages.map(\.id))
+
+        // Beide Hälften der ersten Aufnahme und eine Hälfte der zweiten.
+        let marked = [pages[0].id, pages[1].id, pages[3].id]
+        #expect(model.handChanged(documentID: id, pageIDs: marked) == 4, "Auch die nicht markierte Hälfte derselben Aufnahme verliert ihre Handeingabe")
+        var steps: [String] = []
+        let done = await model.reanalyzePages(documentID: id, pageIDs: marked) { steps.append("\($0)/\($1)") }
+
+        #expect(done == 2)
+        #expect(steps == ["1/2", "2/2"])
+        let after = try #require(model.latestDocument(id: id)).pages
+        #expect(after.map { $0.corrections.rotation.degrees } == [1, 1, 1, 1, 4, 4])
+        #expect(after.map { $0.reviewedKey == nil } == [true, true, true, true, false, false])
+        #expect(model.handChanged(documentID: id, pageIDs: marked) == 0)
+        await model.disconnect()
+    }
+
     // MARK: Zusammenfassung an den Seiten
 
     @Test func aBookAnalysisPutsTheSummaryOnBothPagesAndSavesIt() async throws {
