@@ -6,7 +6,7 @@ import Foundation
 ///
 /// Gemessen wird auf einer verkleinerten Fassung: In jedem Block die Helligkeit des Papiers (ein hoher Perzentilwert, denn Schrift
 /// ist dunkel und macht nur einen kleinen Teil aus). Daraus entsteht ein weicher Verlauf, durch den das Bild geteilt wird. Große
-/// dunkle Flächen (Zeichnungen, Fotos) würden dabei aufgehellt; deshalb bleibt der Verlauf über einer Untergrenze, und die
+/// dunkle Flächen (Zeichnungen, Fotos) würden dabei aufgehellt; sie werden deshalb aus dem Papier ringsum überbrückt, außerdem bleibt der Verlauf über einer Untergrenze, und die
 /// Verstärkung ist nach oben begrenzt. Alle Farbkanäle bekommen dieselbe Verstärkung: Der Ton des Papiers bleibt, es wird nur heller.
 public enum ToneNormalizer {
     /// Stärke und Radius des Schärfens am Ende (siehe `apply`).
@@ -23,6 +23,10 @@ public enum ToneNormalizer {
     public static let paperTarget: Float = 0.95
     /// Der Verlauf fällt nie unter diesen Anteil des hellsten Papiers: begrenzt die Verstärkung (hier auf etwa das 1,9-fache).
     static let floorShare: Float = 0.52
+    /// Ein Block, dessen mittlere Helligkeit unter diesem Anteil des Papiers liegt, ist kein Papier mit Schrift (dort überwiegt das Helle).
+    static let pictureShare: Float = 0.8
+    /// Kleinste Bildfläche in Blöcken. Kleiner sind fette Überschriften und Flecken.
+    static let minimumPictureBlocks = 6
     /// Längste Kante der verkleinerten Fassung, auf der gemessen wird.
     static let workingSize: CGFloat = 640
 
@@ -35,6 +39,7 @@ public enum ToneNormalizer {
         let block = max(8, min(w, h) / 24)
         let bx = (w + block - 1) / block, by = (h + block - 1) / block
         var grid = [Float](repeating: 0, count: bx * by)
+        var median = [Float](repeating: 0, count: bx * by)
         for gy in 0..<by {
             for gx in 0..<bx {
                 var values: [Float] = []
@@ -42,11 +47,13 @@ public enum ToneNormalizer {
                 for y in (gy * block)..<min(h, (gy + 1) * block) { for x in (gx * block)..<min(w, (gx + 1) * block) { values.append(luminance[y * w + x]) } }
                 values.sort()
                 grid[gy * bx + gx] = values[values.count * 85 / 100]        // Papier: heller als Schrift und Schatten der Schrift
+                median[gy * bx + gx] = values[values.count / 2]
             }
         }
         var sorted = grid; sorted.sort()
         let paper = sorted[sorted.count * 9 / 10]
         guard paper > 0.18 else { return nil }
+        bridgePictures(&grid, dim: median.map { $0 < pictureShare * paper }, width: bx, height: by)
         let floor = floorShare * paper
         for i in grid.indices { grid[i] = min(max(grid[i], floor), paper) }
         // Weich machen: zweimal 3×3-Mittel auf dem Raster.
@@ -74,6 +81,23 @@ public enum ToneNormalizer {
             }
         }
         return field
+    }
+
+    /// Fotos und große Zeichnungen: Ihre hellen Stellen sind kein schattiges Papier. Jeden Block einzeln aufzuhellen, ließ die Lichter
+    /// ausfressen und verstärkte den Farbstich. Stattdessen gilt dort der Verlauf, der sich aus dem Papier ringsum ergibt.
+    ///
+    /// Ein Bild steht im Inneren der Seite, von Papier umgeben. Ein Schatten (zum Falz, vom Licht) läuft dagegen bis an den Seitenrand
+    /// und wird weiter ausgeglichen. Überbrückt wird das umschließende Rechteck: Gedruckte Fotos sind rechteckig, und ihr Himmel ist
+    /// so hell wie Papier.
+    static func bridgePictures(_ grid: inout [Float], dim: [Bool], width w: Int, height h: Int) {
+        var known = [Bool](repeating: true, count: w * h)
+        for component in HandDetector.components(dim, width: w, height: h) where component.cells.count >= minimumPictureBlocks {
+            let xs = component.cells.map { $0 % w }, ys = component.cells.map { $0 / w }
+            guard let x0 = xs.min(), let x1 = xs.max(), let y0 = ys.min(), let y1 = ys.max(),
+                  x0 > 0, y0 > 0, x1 < w - 1, y1 < h - 1 else { continue }
+            for y in y0...y1 { for x in x0...x1 { known[y * w + x] = false } }
+        }
+        HandRemover.harmonicFill(&grid, known: known, width: w, height: h, channels: 1)
     }
 
     /// Wendet das Aufhellen auf ein Bild an. Gibt das Bild unverändert zurück, wenn keine Papierfläche zu messen ist.

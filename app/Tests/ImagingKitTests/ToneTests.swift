@@ -94,6 +94,19 @@ struct ToneTests {
         #expect(value(out, 560, 30) > 0.85, "Papier daneben ist hell: \(value(out, 560, 30))")
     }
 
+    @Test func aPhotoInsideThePageKeepsItsTones() {
+        // Ein gedrucktes Foto mit Ziegeln: helle Fugen (0,70), dunkle Steine (0,40), Papier 0,85 ringsum. Es bekommt dieselbe
+        // Verstärkung wie das Papier (0,95 / 0,85), nicht eine eigene, die die Fugen ausfressen lässt.
+        let page = image(width: 600, height: 800) { x, y in
+            if (100..<500).contains(x), (300..<650).contains(y) { return y % 20 < 6 ? 0.70 : 0.40 }
+            return 0.85
+        }
+        let out = render(page, tone: true)
+        #expect(value(out, 300, 462) < 0.84, "Fuge bleibt unter dem Papier: \(value(out, 300, 462))")
+        #expect(value(out, 300, 470) < 0.48, "Stein bleibt dunkel: \(value(out, 300, 470))")
+        #expect(value(out, 40, 40) > 0.92, "Papier wird hell: \(value(out, 40, 40))")
+    }
+
     @Test func greyInkOnBrightPaperIsNotWhitenedAwayWhileTheDimSideBecomesBright() {
         // Links hell (0,90) mit grauer Schrift (0,55), rechts ein dunkler Schatten (0,50). Eine bloße Verstärkung um einen festen
         // Faktor, damit die dunkle Seite hell wird, würde die graue Schrift auf der hellen Seite zu Weiß machen.
